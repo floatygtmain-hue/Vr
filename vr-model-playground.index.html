@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VR model playground</title>
+<meta name="claude:search" content="A 3D and VR sandbox where you import your own 3D models (GLB, GLTF, OBJ, STL, FBX, PLY, DAE), then grab, throw, resize, copy and delete them. A physics playground for WebXR headsets and desktop browsers.">
+<style>
+:root{--bg:#1d2340;--ink:#fff;--hot:#ffcf3f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+#bar{position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top,0px));display:flex;gap:8px;flex-wrap:wrap}
+button,label{font:600 14px system-ui,sans-serif;background:var(--hot);color:#1d2340;border:0;border-radius:6px;padding:10px 14px;cursor:pointer}
+input{position:absolute;opacity:0;width:1px;height:1px}
+label:focus-within,button:focus-visible{outline:3px solid #fff}
+#msg{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));margin:0;text-shadow:0 1px 3px #000}
+</style>
+</head>
+<body>
+<div id="bar">
+<label>Import models<input id="file" type="file" multiple></label>
+<span id="who" role="status" style="order:9;align-self:center">Playing solo</span>
+<button id="vr">Enter VR</button>
+<button id="grav">Gravity: on</button>
+<button id="frz">Freeze (X)</button>
+<button id="del">Delete selected</button>
+</div>
+<p id="msg" role="status">Import a model, or grab a block. Drag to pick up, drag empty space to look, WASD to walk, scroll to resize. For models with separate textures or .bin files, select all the files together.</p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fflate@0.6.9/umd/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/PLYLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/ColladaLoader.js"></script>
+<script>
+window.createImageBitmap=undefined; // load textures as plain images
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t, V=()=>new THREE.Vector3();
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x1d2340);
+const cam=new THREE.PerspectiveCamera(70,1,.05,200);cam.position.set(0,1.6,0);
+const rig=new THREE.Group();rig.add(cam);scene.add(rig);
+const ren=new THREE.WebGLRenderer({antialias:true});ren.xr.enabled=true;ren.outputEncoding=THREE.sRGBEncoding;document.body.prepend(ren.domElement);
+function size(){ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}size();onresize=size;
+scene.add(new THREE.HemisphereLight(0xffffff,0x445588,1));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(3,6,2);scene.add(sun);
+scene.add(new THREE.GridHelper(40,40,0xffcf3f,0x4a5590));
+
+const items=[];let gravity=true,selected=null;
+function add(obj,fit,id){
+  const box=new THREE.Box3().setFromObject(obj),s=box.getSize(V()),c=box.getCenter(V());
+  const max=Math.max(s.x,s.y,s.z);if(!(max>0))return say('That file has no visible geometry.');
+  const k=fit/max,g=new THREE.Group();
+  obj.position.sub(c);const inner=new THREE.Group();inner.add(obj);inner.scale.setScalar(k);g.add(inner);
+  g.userData={half:s.multiplyScalar(k/2),vel:V(),held:false,id};
+  g.position.set((Math.random()-.5)*1.2,1.2,-1.5);scene.add(g);items.push(g);return g;
+}
+[0xff6b6b,0x4ecdc4,0xffcf3f].forEach((c,i)=>add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:c})),.25,'block'+i).position.x=(i-1)*.5);
+function remove(g){if(!g)return;scene.remove(g);items.splice(items.indexOf(g),1);if(selected===g)selected=null}
+function copy(g){const n=g.clone();n.userData={half:g.userData.half.clone(),vel:V(),held:false,id:'copy'+Math.random().toString(36).slice(2,8)};n.position.x+=.3;scene.add(n);items.push(n)}
+function resize(g,f){g.scale.multiplyScalar(f);g.userData.half.multiplyScalar(f)}
+function toggle(){gravity=!gravity;$('grav').textContent='Gravity: '+(gravity?'on':'off');items.forEach(g=>g.userData.vel.set(0,0,0))}
+let frozen=false;
+function freeze(){frozen=!frozen;$('frz').textContent=frozen?'Unfreeze (X)':'Freeze (X)';items.forEach(g=>g.userData.vel.set(0,0,0))}
+$('frz').onclick=freeze;
+$('grav').onclick=toggle;$('del').onclick=()=>remove(selected);
+
+const readers={readAsArrayBuffer:1};
+const read=(f,how)=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r[how](f)});
+$('file').onchange=async e=>{
+  const files=[...e.target.files],urls={};say('Loading…');
+  try{
+    for(const f of files)urls[f.name.toLowerCase()]=await read(f,'readAsDataURL');
+    const mgr=new THREE.LoadingManager();
+    mgr.setURLModifier(u=>/^(data|blob):/.test(u)?u:urls[decodeURIComponent(u).split(/[\\/]/).pop().toLowerCase()]||u);
+    let count=0;
+    for(const f of files){
+      const ext=f.name.split('.').pop().toLowerCase();
+      if(!['glb','gltf','obj','stl','ply','fbx','dae'].includes(ext))continue;
+      const data=await read(f,['obj','dae'].includes(ext)?'readAsText':'readAsArrayBuffer');
+      let o;
+      if(ext==='glb'||ext==='gltf')o=(await new Promise((ok,no)=>new THREE.GLTFLoader(mgr).parse(data,'',ok,no))).scene;
+      else if(ext==='obj')o=new THREE.OBJLoader(mgr).parse(data);
+      else if(ext==='fbx')o=new THREE.FBXLoader(mgr).parse(data,'');
+      else if(ext==='dae')o=new THREE.ColladaLoader(mgr).parse(data,'').scene;
+      else{const geo=new THREE[ext==='stl'?'STLLoader':'PLYLoader']().parse(data);geo.computeVertexNormals();
+        o=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0xcfd6ff,vertexColors:!!geo.attributes.color}))}
+      if(add(o,.6,f.name.toLowerCase().slice(0,40)))count++;
+    }
+    say(count?`Added ${count} model${count>1?'s':''}.`:'No model found. Use GLB, GLTF, OBJ, STL, PLY, FBX or DAE. Convert .blend and other files to GLB first.');
+  }catch(err){say('Could not load that model: '+(err.message||'include all its companion files, or export it as GLB without compression.'))}
+  e.target.value='';
+};
+
+const ray=new THREE.Raycaster();
+function pick(){const h=ray.intersectObjects(items,true)[0];if(!h)return null;let o=h.object;while(o&&!items.includes(o))o=o.parent;return{g:o,d:h.distance}}
+
+// mouse and touch
+let drag=null,look=false,yaw=0,pitch=0,lx=0,ly=0;const keys={},el=ren.domElement;
+const aim=e=>ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:-(e.clientY/innerHeight)*2+1},cam);
+el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);aim(e);const p=pick();lx=e.clientX;ly=e.clientY;
+  if(p){drag={g:p.g,d:p.d,off:p.g.position.clone().sub(ray.ray.at(p.d,V()))};selected=p.g;p.g.userData.held=true}else look=true};
+el.onpointermove=e=>{
+  if(drag){aim(e);const n=ray.ray.at(drag.d,V()).add(drag.off);drag.g.userData.vel.copy(n).sub(drag.g.position).multiplyScalar(30).clampLength(0,8);drag.g.position.copy(n)}
+  else if(look){yaw+=(e.clientX-lx)*.004;pitch=Math.max(-1.4,Math.min(1.4,pitch+(e.clientY-ly)*.004));cam.rotation.set(pitch,yaw,0,'YXZ')}
+  lx=e.clientX;ly=e.clientY};
+el.onpointerup=el.onpointercancel=()=>{if(drag)drag.g.userData.held=false;drag=null;look=false};
+el.onwheel=e=>{if(selected)resize(selected,e.deltaY<0?1.08:.93)};
+onkeydown=e=>{keys[e.code]=true;if(e.code==='KeyX'&&!e.repeat)freeze()};onkeyup=e=>keys[e.code]=false;
+
+// VR controllers
+const hands=[0,1].map(i=>{const c=ren.xr.getController(i);rig.add(c);
+  c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(),new THREE.Vector3(0,0,-3)]),new THREE.LineBasicMaterial({color:0xffcf3f})));
+  const h={c,g:null,src:null,last:V(),was:[],turned:false};
+  c.addEventListener('connected',e=>h.src=e.data);
+  const grab=()=>{if(h.g)return;c.updateMatrixWorld();ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).transformDirection(c.matrixWorld);
+    const p=pick();if(!p||p.g.userData.held)return;h.g=p.g;p.g.userData.held=true;c.attach(p.g);p.g.getWorldPosition(h.last)};
+  const drop=()=>{if(!h.g)return;scene.attach(h.g);h.g.userData.held=false;h.g=null};
+  for(const n of ['select','squeeze']){c.addEventListener(n+'start',grab);c.addEventListener(n+'end',drop)}
+  return h});
+function vrInput(dt){
+  for(const h of hands){
+    const pad=h.src&&h.src.gamepad;if(!pad)continue;
+    if(h.g){const p=h.g.getWorldPosition(V());h.g.userData.vel.copy(p).sub(h.last).divideScalar(dt).clampLength(0,10);h.last.copy(p)}
+    const x=pad.axes[2]||0,y=pad.axes[3]||0,press=i=>pad.buttons[i]&&pad.buttons[i].pressed,tap=i=>press(i)&&!h.was[i];
+    const xTap=h.src.handedness==='left'&&tap(4);if(xTap)freeze();
+    if(h.g){if(Math.abs(y)>.3)resize(h.g,1-y*dt);
+      if(tap(4)&&!xTap)copy(h.g);
+      if(tap(5)){const g=h.g;h.g=null;scene.attach(g);remove(g)}}
+    else if(tap(4)&&!xTap)toggle();
+    if(h.src.handedness==='right'){if(Math.abs(x)>.7&&!h.turned){const head=cam.getWorldPosition(V());rig.position.sub(head).applyAxisAngle(rig.up,-Math.sign(x)*Math.PI/6).add(head);rig.rotation.y-=Math.sign(x)*Math.PI/6}h.turned=Math.abs(x)>.7}
+    else if(!h.g&&(Math.abs(x)>.15||Math.abs(y)>.15))walk(x,y,dt);
+    h.was=pad.buttons.map(b=>b.pressed);
+  }
+}
+function walk(x,z,dt){const q=cam.getWorldQuaternion(new THREE.Quaternion()),a=new THREE.Euler().setFromQuaternion(q,'YXZ').y;
+  rig.position.add(new THREE.Vector3(x,0,z).applyAxisAngle(rig.up,a).multiplyScalar(2*dt))}
+
+const noVR=()=>say('VR isn’t available here. Open this file in your headset’s browser from an https address. Desktop controls still work.');
+let session=null;
+$('vr').onclick=async()=>{
+  if(session)return session.end();
+  try{session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});
+    cam.position.set(0,0,0);cam.rotation.set(0,0,0);
+    session.addEventListener('end',()=>{session=null;cam.position.set(0,1.6,0);cam.rotation.set(pitch,yaw,0,'YXZ')});
+    await ren.xr.setSession(session);
+  }catch(e){noVR()}
+};
+
+// multiplayer
+let room=null,sent=0;const others=new Map();
+const num=a=>a.map(n=>Math.round(n*1000)/1000);
+const pose=o=>num([...o.getWorldPosition(V()).toArray(),...o.getWorldQuaternion(new THREE.Quaternion()).toArray()]);
+function place(o,a){o.position.fromArray(a,0);o.quaternion.fromArray(a,3)}
+function avatar(id){const color=new THREE.Color().setHSL([...id].reduce((n,c)=>n+c.charCodeAt(0),0)%360/360,.8,.6),m=new THREE.MeshStandardMaterial({color});
+  const root=new THREE.Group(),head=new THREE.Mesh(new THREE.SphereGeometry(.14,16,12),m),nose=new THREE.Mesh(new THREE.BoxGeometry(.05,.05,.1),m);
+  nose.position.z=-.15;head.add(nose);const hs=[0,1].map(()=>new THREE.Mesh(new THREE.BoxGeometry(.07,.07,.12),m));
+  root.add(head,...hs);scene.add(root);return{root,head,hs,ghosts:{}}}
+function hear(p){
+  const d=p.presence;if(p.sameTab||!d.head)return;
+  let a=others.get(p.peer);if(!a)others.set(p.peer,a=avatar(p.peer));
+  place(a.head,d.head);a.hs.forEach((h,i)=>{const q=d.hands&&d.hands[i];h.visible=!!q;if(q)place(h,q)});
+  for(const [id,v] of Object.entries(d.items||{})){
+    if(!Array.isArray(v)||v.length<12)continue;
+    const g=items.find(x=>x.userData.id===id);
+    if(g){const u=g.userData;if(u.held||v[11]<=(u.mine||0))continue;
+      place(g,v);resize(g,v[7]/g.scale.x);u.mine=0;u.net=Date.now();u.vel.set(0,0,0)}
+    else{let b=a.ghosts[id];if(!b){b=a.ghosts[id]=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial({wireframe:true,color:0xffffff}));a.root.add(b)}
+      place(b,v);b.scale.set(v[8]*2,v[9]*2,v[10]*2)}
+  }
+}
+function share(now){
+  if(!room||now-sent<80)return;sent=now;
+  const out={};let n=0;
+  for(const g of items){const u=g.userData;if(u.held&&!u.wasHeld){u.mine=Date.now();u.net=0}u.wasHeld=u.held;
+    if(u.mine&&n<20){out[u.id]=[...pose(g),...num([g.scale.x,...u.half.toArray()]),u.mine];n++}}
+  room.presence({head:pose(cam),hands:session?hands.map(h=>pose(h.c)):null,items:out}).catch(()=>{});
+}
+(async()=>{try{
+  const r=window.claude&&await window.claude.use('room');if(!r)return;room=r;
+  r.onPeers(({peers,left})=>{left.forEach(p=>{const a=others.get(p.peer);if(a){scene.remove(a.root);others.delete(p.peer)}});
+    peers.forEach(hear);const n=peers.filter(p=>!p.sameTab).length;$('who').textContent=n?`${n} other player${n>1?'s':''} here`:'Playing solo'},()=>{room=null;$('who').textContent='Playing solo'});
+}catch(e){}})();
+
+const clock=new THREE.Clock();
+ren.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.05)||.016;
+  if(session)vrInput(dt);
+  else{const x=(keys.KeyD?1:0)-(keys.KeyA?1:0),z=(keys.KeyS?1:0)-(keys.KeyW?1:0);if(x||z)walk(x,z,dt)}
+  for(const g of items){const u=g.userData;if(frozen){u.vel.set(0,0,0);continue}
+    if(u.held||(u.net&&Date.now()-u.net<400))continue;
+    if(gravity)u.vel.y-=9.8*dt;else u.vel.multiplyScalar(.995);
+    g.position.addScaledVector(u.vel,dt);
+    if(g.position.y<u.half.y){g.position.y=u.half.y;u.vel.y=Math.abs(u.vel.y)>.8?-u.vel.y*.4:0;u.vel.x*=.85;u.vel.z*=.85}
+  }
+  share(performance.now());
+  ren.render(scene,cam);
+});
+</script>
+</body>
+</html>
